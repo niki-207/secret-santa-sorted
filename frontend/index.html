@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secret Santa, Sorted</title>
+<style>
+  :root { --red:#c0392b; --green:#1f6f4a; --cream:#fff8ef; --ink:#2b2b2b; --gold:#e0a526; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Segoe UI", system-ui, sans-serif; color:var(--ink);
+         background: linear-gradient(160deg,#12362a 0%,#1f6f4a 55%,#2d8a5e 100%); min-height:100vh; }
+  .snow { position:fixed; inset:0; pointer-events:none; overflow:hidden; z-index:0; }
+  .snow span { position:absolute; top:-10%; color:#fff; opacity:.7; animation: fall linear infinite; }
+  @keyframes fall { to { transform: translateY(115vh) rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .snow { display:none; } }
+  header { text-align:center; color:#fff; padding:28px 16px 8px; position:relative; z-index:1; }
+  header h1 { margin:0; font-size:2rem; letter-spacing:.5px; }
+  header p { margin:6px 0 0; opacity:.9; }
+  main { max-width:720px; margin:16px auto 48px; padding:0 14px; position:relative; z-index:1; }
+  .card { background:var(--cream); border-radius:16px; padding:22px; margin-bottom:16px;
+          box-shadow:0 8px 24px rgba(0,0,0,.25); }
+  h2 { margin:0 0 12px; color:var(--red); font-size:1.3rem; }
+  label { display:block; font-weight:600; margin:14px 0 6px; }
+  .hint { font-weight:400; font-size:.85rem; color:#666; }
+  input, textarea, select { width:100%; padding:11px 12px; border:2px solid #e3d6c3; border-radius:10px;
+          font:inherit; background:#fff; }
+  input:focus, textarea:focus, select:focus { outline:none; border-color:var(--green); }
+  textarea { min-height:96px; resize:vertical; }
+  button { font:inherit; font-weight:700; border:0; border-radius:10px; padding:11px 18px; cursor:pointer;
+           background:var(--red); color:#fff; }
+  button.green { background:var(--green); } button.ghost { background:#efe3d0; color:var(--ink); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  .person { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;
+            padding:12px 0; border-bottom:1px dashed #d9c9b2; }
+  .person:last-child { border-bottom:0; }
+  .badge { font-size:.75rem; padding:3px 9px; border-radius:99px; background:#dff3e8; color:var(--green); font-weight:700; }
+  .badge.warn { background:#fde8d4; color:#a85b12; } .badge.off { background:#eee; color:#777; }
+  .reveal { text-align:center; padding:26px 10px; }
+  .reveal .name { font-size:2.2rem; font-weight:800; color:var(--red); margin:8px 0; }
+  .gift { background:#fff; border:2px dashed var(--gold); border-radius:12px; padding:14px; margin-top:12px; text-align:left; }
+  .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#222; color:#fff;
+           padding:12px 18px; border-radius:10px; z-index:10; max-width:90%; }
+  .toast.err { background:#a52a2a; }
+  .muted { color:#666; font-size:.9rem; }
+  .small { font-size:.8rem; }
+</style>
+</head>
+<body>
+<div class="snow" id="snow" aria-hidden="true"></div>
+<header>
+  <h1>🎅 Secret Santa, Sorted</h1>
+  <p>Gift exchanges for friends in different cities. Private, fair and drop-out proof.</p>
+</header>
+<main id="app"></main>
+
+<script>
+// After deploying the backend on AWS, put your API Gateway Invoke URL here (no trailing slash), e.g.
+// const API_BASE = "https://abc123.execute-api.ap-south-1.amazonaws.com";
+// Leave it empty ("") when running with local_server.py.
+const API_BASE = "";
+
+const app = document.getElementById("app");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const base = () => location.href.split("#")[0];
+
+async function api(method, path, body, org) {
+  const headers = { "Content-Type": "application/json" };
+  if (org) headers["X-Organizer-Token"] = org;
+  const res = await fetch(API_BASE + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  let data = {};
+  try { data = await res.json(); } catch (e) {}
+  if (!res.ok) throw new Error(data.error || "Something went wrong");
+  return data;
+}
+
+function toast(msg, err) {
+  const t = document.createElement("div");
+  t.className = "toast" + (err ? " err" : "");
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3500);
+}
+
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast("Link copied!"); }
+  catch (e) { prompt("Copy this link:", text); }
+}
+
+// ---------- Page 1: create a group ----------
+function viewCreate() {
+  app.innerHTML = `
+    <div class="card">
+      <h2>Start a gift exchange</h2>
+      <label>Group name</label>
+      <input id="name" placeholder="Hostel Squad Christmas" maxlength="60">
+      <label>Budget <span class="hint">(optional)</span></label>
+      <input id="budget" placeholder="Rs 500" maxlength="30">
+      <label>Participants <span class="hint">(one name per line, at least 3)</span></label>
+      <textarea id="people" placeholder="Riya&#10;Aman&#10;Priya&#10;Sam"></textarea>
+      <label>Can't draw each other <span class="hint">(optional, one pair per line, like: Riya, Aman)</span></label>
+      <textarea id="forbidden" placeholder="Riya, Aman"></textarea>
+      <p class="row" style="margin-top:18px"><button id="go">Create group</button></p>
+    </div>
+    <div class="card muted small">
+      <b>How it works:</b> everyone gets a private link. The app runs the draw, and nobody (not even you) can see who drew whom.
+      If someone drops out, only one person's giftee changes.
+    </div>`;
+  document.getElementById("go").onclick = async (e) => {
+    const btn = e.target; btn.disabled = true;
+    try {
+      const participants = document.getElementById("people").value.split("\n").map(s => s.trim()).filter(Boolean);
+      const forbidden = document.getElementById("forbidden").value.split("\n")
+        .map(l => l.split(",").map(s => s.trim()).filter(Boolean)).filter(p => p.length === 2);
+      const out = await api("POST", "/groups", {
+        name: document.getElementById("name").value, budget: document.getElementById("budget").value,
+        participants, forbidden });
+      location.hash = `#/org/${out.groupId}/${out.organizerToken}`;
+    } catch (err) { toast(err.message, true); btn.disabled = false; }
+  };
+}
+
+// ---------- Page 2: organizer dashboard ----------
+async function viewOrganizer(gid, org) {
+  app.innerHTML = `<div class="card">Loading...</div>`;
+  let g;
+  try { g = await api("GET", `/groups/${gid}`, null, org); }
+  catch (err) { app.innerHTML = `<div class="card"><h2>Oops</h2><p>${esc(err.message)}</p><a href="#/">Start over</a></div>`; return; }
+
+  const active = g.participants.filter(p => p.active);
+  const drawn = g.status === "drawn";
+  const rows = g.participants.map(p => {
+    const link = `${base()}#/me/${p.token}`;
+    const wa = `https://wa.me/?text=${encodeURIComponent(`Hi ${p.name}! Here is your private Secret Santa link for "${g.name}": ${link}`)}`;
+    return `<div class="person">
+      <div><b>${esc(p.name)}</b> ${p.active ? "" : '<span class="badge off">removed</span>'}
+        ${p.active ? (p.hasWishlist ? '<span class="badge">wishlist added</span>' : '<span class="badge warn">no wishlist yet</span>') : ""}</div>
+      ${p.active ? `<div class="row"><button class="ghost" data-copy="${esc(link)}">Copy link</button>
+        <a href="${wa}" target="_blank" rel="noopener"><button class="green" type="button">WhatsApp</button></a></div>` : ""}
+    </div>`;
+  }).join("");
+
+  app.innerHTML = `
+    <div class="card">
+      <h2>${esc(g.name)}</h2>
+      <p class="muted">Budget: ${esc(g.budget || "not set")} · ${active.length} active participants ·
+        Status: <b>${drawn ? "Draw complete 🎁" : "Waiting for the draw"}</b></p>
+      <p class="small muted">Bookmark this page: it is your organizer link. Assignments stay secret from you too.</p>
+    </div>
+    <div class="card"><h2>Participants</h2>${rows}
+      <p class="row" style="margin-top:14px"><button class="ghost" id="refresh">Refresh</button></p></div>
+    <div class="card">
+      <h2>${drawn ? "Draw done" : "Ready?"}</h2>
+      ${drawn
+        ? `<p>Tell everyone to open their link and see who they drew.</p>`
+        : `<p class="muted">Tip: wait until most people have added their wishlists, then run the draw.</p>
+           <button id="draw">Run the draw 🎲</button>`}
+    </div>
+    <div class="card">
+      <h2>Someone dropped out?</h2>
+      <div class="row">
+        <select id="drop" style="flex:1">${active.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}</select>
+        <button class="ghost" id="dropbtn">Remove</button>
+      </div>
+      <p class="small muted">${drawn ? "The draw is repaired automatically. Only one giftee changes in most cases." : "They are simply removed before the draw."}</p>
+    </div>`;
+
+  document.querySelectorAll("[data-copy]").forEach(b => b.onclick = () => copy(b.dataset.copy));
+  document.getElementById("refresh").onclick = () => viewOrganizer(gid, org);
+  const drawBtn = document.getElementById("draw");
+  if (drawBtn) drawBtn.onclick = async () => {
+    drawBtn.disabled = true;
+    try { await api("POST", `/groups/${gid}/draw`, {}, org); toast("Draw complete!"); viewOrganizer(gid, org); }
+    catch (err) { toast(err.message, true); drawBtn.disabled = false; }
+  };
+  document.getElementById("dropbtn").onclick = async () => {
+    const sel = document.getElementById("drop");
+    const name = sel.options[sel.selectedIndex]?.text;
+    if (!name || !confirm(`Remove ${name} from the group?`)) return;
+    try {
+      const out = await api("POST", `/groups/${gid}/dropout`, { participantId: sel.value }, org);
+      toast(drawn ? `${out.removed} removed. ${out.assignmentsChanged} assignment(s) changed (kept secret).` : `${out.removed} removed.`);
+      viewOrganizer(gid, org);
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+// ---------- Page 3: participant ----------
+async function viewMe(token) {
+  app.innerHTML = `<div class="card">Loading...</div>`;
+  let me;
+  try { me = await api("GET", `/me/${token}`); }
+  catch (err) { app.innerHTML = `<div class="card"><h2>Invalid link</h2><p>${esc(err.message)}</p></div>`; return; }
+
+  if (!me.active) {
+    app.innerHTML = `<div class="card"><h2>Hi ${esc(me.name)}</h2><p>You have been removed from <b>${esc(me.groupName)}</b>.</p></div>`;
+    return;
+  }
+  const wishCard = `
+    <div class="card">
+      <h2>Your wishlist</h2>
+      <p class="muted small">Only the person who draws you will see this.</p>
+      <textarea id="wish" maxlength="500" placeholder="Scented candle, a good novel, warm socks...">${esc(me.wishlist)}</textarea>
+      <p class="row" style="margin-top:12px"><button class="green" id="save">Save wishlist</button></p>
+    </div>`;
+  let reveal = "";
+  if (me.status === "drawn" && me.giftee) {
+    reveal = `
+    <div class="card reveal" id="revealCard">
+      <h2>The draw is done! 🎁</h2>
+      <p>Budget: <b>${esc(me.budget || "no limit")}</b></p>
+      <button id="show">Tap to reveal your giftee</button>
+      <div id="result" hidden>
+        <p class="muted">You are Secret Santa for</p>
+        <div class="name">${esc(me.giftee.name)}</div>
+        <div class="gift"><b>Their wishlist:</b><br>${me.giftee.wishlist ? esc(me.giftee.wishlist) : "<i>They have not added one yet. Check again later!</i>"}</div>
+      </div>
+    </div>`;
+  } else {
+    reveal = `<div class="card"><p class="muted">The organizer has not run the draw yet. Add your wishlist and come back to this link later.</p></div>`;
+  }
+  app.innerHTML = `<div class="card"><h2>Hi ${esc(me.name)} 👋</h2><p>You are in <b>${esc(me.groupName)}</b>. Keep this link private.</p></div>${reveal}${wishCard}`;
+  const show = document.getElementById("show");
+  if (show) show.onclick = () => { show.hidden = true; document.getElementById("result").hidden = false; };
+  document.getElementById("save").onclick = async (e) => {
+    e.target.disabled = true;
+    try { await api("PUT", `/me/${token}/wishlist`, { wishlist: document.getElementById("wish").value }); toast("Wishlist saved!"); }
+    catch (err) { toast(err.message, true); }
+    e.target.disabled = false;
+  };
+}
+
+// ---------- router ----------
+function route() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
+  window.scrollTo(0, 0);
+  if (parts[0] === "org" && parts[1] && parts[2]) return viewOrganizer(parts[1], parts[2]);
+  if (parts[0] === "me" && parts[1]) return viewMe(parts[1]);
+  return viewCreate();
+}
+window.addEventListener("hashchange", route);
+route();
+
+// falling snow
+(function () {
+  const snow = document.getElementById("snow");
+  for (let i = 0; i < 24; i++) {
+    const s = document.createElement("span");
+    s.textContent = "❄";
+    s.style.left = Math.random() * 100 + "%";
+    s.style.fontSize = 10 + Math.random() * 16 + "px";
+    s.style.animationDuration = 8 + Math.random() * 10 + "s";
+    s.style.animationDelay = -Math.random() * 12 + "s";
+    snow.appendChild(s);
+  }
+})();
+</script>
+</body>
+</html>
