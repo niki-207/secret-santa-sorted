@@ -1,7 +1,10 @@
 # Secret Santa, Sorted
 
 **A Christmas gift-exchange app for friends in different cities. Private, fair and drop-out proof.**
-Built by Team InnovHer for the WeMakeDevs x AWS Builder Center **Winter Hacks 2026**.
+
+Built by Nikita Kumari (individual entry) for the WeMakeDevs x AWS Builder Center **Winter Hacks 2026**.
+
+**Status:** the backend is written for AWS Lambda, API Gateway and DynamoDB, but in this submission it runs locally with an in-memory store. It is not deployed on AWS.
 
 ## The problem
 In a normal Secret Santa, whoever runs the draw learns everyone's secret. Couples draw each other, people draw
